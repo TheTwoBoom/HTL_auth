@@ -9,5 +9,15 @@ oauth:
   webPort: 8080 # The port to run the web server on
   client_id: "YOUR_CLIENT_ID" # The client ID provided by Microsoft
   client_secret: "YOUR_CLIENT_SECRET" # The client secret provided by Microsoft
-  redirect_uri: "http://yourserver.com/auth" # The URI to redirect to after authentication (must match the URI configured with Microsoft)
+  redirect_uri: "https://yourserver.com/auth" # The URI to redirect to after authentication (must match the URI configured with Microsoft)
   organization_domain: "example.com" # The domain of the organization to verify against
+acme:
+  cloudflare_api_token: "YOUR_CLOUDFLARE_API_TOKEN" # Cloudflare API token for DNS challenge
+  cloudflare_zone_id: "YOUR_CLOUDFLARE_ZONE_ID" # Cloudflare Zone ID for the domain
+  domain: "yourserver.com" # The domain to get SSL certificate for
+  contact_email: "admin@example.com" # Contact email for ACME registration
+  account_key_file: "account.key" # Filename for the ACME account key
+  domain_key_file: "domain.key" # Filename for the domain private key
+  cert_file: "cert.pem" # Filename for the certificate file
+  chain_file: "chain.pem" # Filename for the certificate chain file
+  fullchain_file: "fullchain.pem" # Filename for the full certificate chain file

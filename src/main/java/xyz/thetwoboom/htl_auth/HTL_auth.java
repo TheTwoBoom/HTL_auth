@@ -90,14 +90,26 @@ public class HTL_auth extends JavaPlugin implements Listener {
     private String reminderMode;
     private String organizationName;
     private String contactMethod;
-    private final Title title = Title.title(Component.translatable("verify.title").color(TextColor.color(55, 255, 55)), Component.translatable("verify.subtitle").color(TextColor.color(125,249,255)), Title.Times.times(Duration.ofSeconds(1), Duration.ofSeconds(3600), Duration.ofSeconds(3)));
+    private final Title title = Title.title(Component.translatable("verify.title").color(TextColor.color(55, 255, 55)), Component.translatable("verify.subtitle").color(TextColor.color(125, 249, 255)), Title.Times.times(Duration.ofSeconds(1), Duration.ofSeconds(3600), Duration.ofSeconds(3)));
+    private String cloudflareApiToken;
+    private String cloudflareZoneId;
+    private String acmeDomain;
+    private String acmeContactEmail;
+    private File acmeAccountKeyFile;
+    private File acmeDomainKeyFile;
+    private File acmeCertFile;
+    private File acmeChainFile;
+    private File acmeFullchainFile;
+    private CertificateManager certificateManager;
 
     @Override
     public void onEnable() {
         // Copy config.yml from resources if it does not exist in the data folder
         File configFile = new File(getDataFolder(), "config.yml");
         if (!configFile.exists()) {
-            getDataFolder().mkdirs();
+            if (!getDataFolder().mkdirs() && !getDataFolder().exists()) {
+                logger.severe("Could not create plugin data folder!");
+            }
             try (java.io.InputStream in = getResource("config.yml");
                  java.io.OutputStream out = Files.newOutputStream(configFile.toPath())) {
                 if (in == null) {
@@ -120,8 +132,8 @@ public class HTL_auth extends JavaPlugin implements Listener {
         // Configurate-Konfiguration laden
         try {
             YamlConfigurationLoader loader = YamlConfigurationLoader.builder()
-                .path(new File(getDataFolder(), "config.yml").toPath())
-                .build();
+                    .path(new File(getDataFolder(), "config.yml").toPath())
+                    .build();
             config = loader.load();
             clientId = config.node("oauth").node("client_id").getString();
             clientSecret = config.node("oauth").node("client_secret").getString();
@@ -134,6 +146,29 @@ public class HTL_auth extends JavaPlugin implements Listener {
             reminderMode = config.node("reminderMode").getString();
             organizationName = config.node("orgName").getString();
             contactMethod = config.node("contactMethodDialog").getString();
+            // ACME/Cloudflare Werte aus Config laden
+            cloudflareApiToken = config.node("acme").node("cloudflare_api_token").getString();
+            cloudflareZoneId = config.node("acme").node("cloudflare_zone_id").getString();
+            acmeDomain = config.node("acme").node("domain").getString();
+            acmeContactEmail = config.node("acme").node("contact_email").getString();
+            acmeAccountKeyFile = new File(getDataFolder(), config.node("acme").node("account_key_file").getString("account.key"));
+            acmeDomainKeyFile = new File(getDataFolder(), config.node("acme").node("domain_key_file").getString("domain.key"));
+            acmeCertFile = new File(getDataFolder(), config.node("acme").node("cert_file").getString("cert.pem"));
+            acmeChainFile = new File(getDataFolder(), config.node("acme").node("chain_file").getString("chain.pem"));
+            acmeFullchainFile = new File(getDataFolder(), config.node("acme").node("fullchain_file").getString("fullchain.pem"));
+            // CertificateManager initialisieren
+            certificateManager = new CertificateManager(
+                    logger,
+                    cloudflareApiToken,
+                    cloudflareZoneId,
+                    acmeDomain,
+                    acmeContactEmail,
+                    acmeAccountKeyFile,
+                    acmeDomainKeyFile,
+                    acmeCertFile,
+                    acmeChainFile,
+                    acmeFullchainFile
+            );
         } catch (IOException e) {
             logger.severe("Error while loading Configurate configuration: " + e.getMessage());
             Bukkit.getPluginManager().disablePlugin(this);
@@ -156,7 +191,11 @@ public class HTL_auth extends JavaPlugin implements Listener {
         ResourceBundle bundle = ResourceBundle.getBundle("translations", language, new UTF8ResourceBundleControl());
         registry.registerAll(language, bundle, true);
         GlobalTranslator.translator().addSource(registry);
-        webServer = new OAuthWebServer(webPort, this);
+
+        // Zertifikat sicherstellen vor Webserver-Start
+        certificateManager.ensureCertificate();
+
+        webServer = new OAuthWebServer(webPort, this, acmeFullchainFile, acmeDomainKeyFile);
         try {
             if (webPort == 0) {
                 logger.severe("Webserver port is not set in the config.");
@@ -170,6 +209,8 @@ public class HTL_auth extends JavaPlugin implements Listener {
                 Bukkit.getPluginManager().disablePlugin(this);
                 return;
             }
+            // Zertifikat sicherstellen
+            certificateManager.ensureCertificate();
             webServer.start();
             logger.info("OAuth Webserver started on port " + webPort);
         } catch (Exception e) {
@@ -324,14 +365,16 @@ public class HTL_auth extends JavaPlugin implements Listener {
                 .type(DialogType.multiAction(List.of(
                         ActionButton.create(Component.translatable("verify.button"), null, 200, DialogAction.staticAction(ClickEvent.openUrl(authLink)))
                 )).build())
-            );
+        );
         player.showDialog(dialog);
     }
 
     public void createPlayerData() {
         // Stelle sicher, dass das Datenverzeichnis existiert
         if (!plugin.getDataFolder().exists()) {
-            plugin.getDataFolder().mkdirs();
+            if (!plugin.getDataFolder().mkdirs() && !plugin.getDataFolder().exists()) {
+                logger.severe("Could not create plugin data folder!");
+            }
         }
         String url = "jdbc:sqlite:" + plugin.getDataFolder().getAbsolutePath() + "/playerData.db";
         try (Connection conn = DriverManager.getConnection(url)) {
@@ -358,7 +401,9 @@ public class HTL_auth extends JavaPlugin implements Listener {
     public void loadPlayerData() {
         // Stelle sicher, dass das Datenverzeichnis existiert
         if (!plugin.getDataFolder().exists()) {
-            plugin.getDataFolder().mkdirs();
+            if (!plugin.getDataFolder().mkdirs() && !plugin.getDataFolder().exists()) {
+                logger.severe("Could not create plugin data folder!");
+            }
         }
         String url = "jdbc:sqlite:" + plugin.getDataFolder().getAbsolutePath() + "/playerData.db";
         try (Connection conn = DriverManager.getConnection(url)) {
@@ -367,8 +412,8 @@ public class HTL_auth extends JavaPlugin implements Listener {
                 try (Statement stmt = conn.createStatement()) {
                     ResultSet rs = stmt.executeQuery(selectSQL);
                     YamlConfigurationLoader loader = YamlConfigurationLoader.builder()
-                        .path(new File(getDataFolder(), "playerData.yml").toPath())
-                        .build();
+                            .path(new File(getDataFolder(), "playerData.yml").toPath())
+                            .build();
                     playerDataConfig = loader.createNode();
                     while (rs.next()) {
                         String uuid = rs.getString("uuid");
@@ -486,7 +531,8 @@ public class HTL_auth extends JavaPlugin implements Listener {
             }
             String payload = new String(Base64.getUrlDecoder().decode(tokenParts[1]));
             ObjectMapper objectMapper = new ObjectMapper();
-            Map<String, Object> payloadData = objectMapper.readValue(payload, Map.class);
+            Map<String, Object> payloadData = objectMapper.readValue(payload, new com.fasterxml.jackson.core.type.TypeReference<Map<String, Object>>() {
+            });
 
             String email = null;
             String fullName = null;
@@ -507,7 +553,7 @@ public class HTL_auth extends JavaPlugin implements Listener {
                 if (payloadData.containsKey("name")) {
                     fullName = (String) payloadData.get("name");
                 }
-            userInfo.put("name", fullName);
+                userInfo.put("name", fullName);
             } else {
                 userInfo.put("name", player.getName());
             }
